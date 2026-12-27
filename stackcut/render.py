@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import audio, captions, edit as editmod, face, graphics, lipsync, media, multicam, screen, speech, talk
+from . import audio, captions, edit as editmod, face, graphics, lipsync, media, multicam, screen, speech, talk, timeline
 
 W, H, FPS = 1080, 1920, media.FPS
 FACE_TOP = 1092              # split: face panel from here to the bottom
@@ -335,6 +335,7 @@ def render(edit_path: Path, out: Path, model: str = "large-v3-turbo", preview: b
                                     float(fg["brightness"]), float(fg["warmth"])), float(fg["eyes"]))
     speed = float(st.get("speed", 1.0))
     cues: list[tuple[float, str]] = []
+    gs, angles = [], {}
     if e.layout == "talk":
         gs, starts = plan_graphics(e, pieces, words, word_lines)
         layout = talk.Talk(gs, starts, [ln.cut for ln in e.lines], st, look, accent, tr.get("language") or "en")
@@ -432,6 +433,9 @@ def render(edit_path: Path, out: Path, model: str = "large-v3-turbo", preview: b
     finally:
         enc.stdin.close()
         enc.wait()
+    out.with_suffix(".timeline.json").write_text(json.dumps(timeline.build(
+        e, pieces, pages, gs, cues, voice, out, speed=speed, av=av, fps=FPS, size=(W, H), angles=angles,
+        preview=preview), ensure_ascii=False))
     total /= speed
     sheet(out, out.with_suffix(".sheet.jpg"))
     print(f"✓ {out}  ({total:.1f} s, {len(words)} words, {audio.loudness(out):.1f} LUFS)")

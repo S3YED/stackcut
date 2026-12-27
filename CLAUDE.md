@@ -93,6 +93,7 @@ stackcut render edit.yaml             # final
 ```
 Then check:
 - **`edit.sheet.jpg`** (a frame every 0.5 s): framing, zooms, nothing private, a strong first frame, a clean last frame.
+- **`edit.timeline.json`**: every cut, graphic, caption, sound and blur in seconds of the finished file, for a viewer. A report: change `edit.yaml`, not this.
 - **`.edit.stackcut/words.json`** (the captions):
   - Is the first word of every line there?
   - Are there doubled words?
