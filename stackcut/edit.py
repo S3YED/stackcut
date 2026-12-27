@@ -65,6 +65,7 @@ class Line:
     graphic: tuple | None = None      # talk: (kind, spec, place) from graphics.parse
     face_zoom: float = 1.0            # the face this much closer for the line: a zoom cut
     view: str = ""                    # multicam: split | face | <angle> | split:<angle>
+    number: int = 0                   # its place in the edit file, from 1
 
 
 @dataclass
@@ -143,7 +144,7 @@ def load(path: Path) -> Edit:
                           bool(l.get("join", False)), bool(l.get("tight", True)), l.get("pad_in"),
                           bool(l.get("cut", False)), float(l.get("beat", 0.0)),
                           graphics.parse(l["graphic"], root, where) if l.get("graphic") is not None else None, fz,
-                          view))
+                          view, i + 1))
     if not lines:
         raise SystemExit(f"{path.name} has no lines")
     style = dict(DEFAULT_STYLE)

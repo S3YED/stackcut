@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import audio, captions, edit as editmod, face, graphics, lipsync, media, multicam, screen, speech, talk, timeline
+from . import audio, captions, changes, edit as editmod, face, graphics, lipsync, media, multicam, screen, speech, talk, timeline
 
 W, H, FPS = 1080, 1920, media.FPS
 FACE_TOP = 1092              # split: face panel from here to the bottom
@@ -34,6 +34,8 @@ class Piece:
     wb: float = -1.0         # (a settled tail never adds a word whisper placed early to the captions)
     t0: float = 0.0   # output seconds
     t1: float = 0.0
+    nr: int = 0       # which cut of the edit this is, from 1
+    skip: int = 0     # and how many of its first frames a change left out
 
 
 def workdir(edit_path: Path) -> Path:
@@ -176,15 +178,17 @@ def cut(e: editmod.Edit, fwav: Path, words_all: list[dict], offset: speech.Offse
         if src and base is not None:
             last_at[src] = base + used
     t = 0.0
-    for p in pieces:
+    for i, p in enumerate(pieces):
         n = int(round((p.b - p.a) * FPS))
-        p.t0, p.t1 = t, t + n / FPS
+        p.t0, p.t1, p.nr = t, t + n / FPS, i + 1
         t = p.t1
     return pieces
 
 
-def caption_words(e: editmod.Edit, pieces: list[Piece], words_all: list[dict]) -> tuple[list[speech.Word], list[int]]:
-    """The spoken words on the output timeline (with the edit's fixes), and the line each belongs to."""
+def caption_words(e: editmod.Edit, pieces: list[Piece], words_all: list[dict],
+                  by_hand: dict[float, str] | None = None) -> tuple[list[speech.Word], list[int]]:
+    """The spoken words on the output timeline (with the edit's fixes), and the line each belongs to.
+    `by_hand`: what one word shows, by the second of the take it is said at; nothing hides it."""
     words, lines, seen = [], [], set()
     for k, p in enumerate(pieces):
         for w in speech.words_in(words_all, p.wa if p.wa >= 0 else p.a, p.wb if p.wb >= 0 else p.b):
@@ -201,7 +205,10 @@ def caption_words(e: editmod.Edit, pieces: list[Piece], words_all: list[dict]) -
                 text = re.sub(re.escape(re.sub(r"[^\w'-]", "", text)), e.fix[core], text, count=1)
             if not words or re.search(r"[.?!]$", words[-1].text):   # a sentence starts: capital letter
                 text = text[:1].upper() + text[1:]
-            words.append(speech.Word(text, a, max(a + 0.08, b)))
+            text = (by_hand or {}).get(round(w["s"], 3), text)
+            if not text:
+                continue
+            words.append(speech.Word(text, a, max(a + 0.08, b), round(w["s"], 3)))
             lines.append(p.line)
         nxt = pieces[k + 1] if k + 1 < len(pieces) else None
         joined = nxt is not None and (nxt.line == p.line or e.lines[nxt.line].join)
@@ -224,7 +231,7 @@ def plan_graphics(e: editmod.Edit, pieces: list[Piece], words: list[speech.Word]
             if e.lines[j].graphic is not None:
                 break
             last = j
-        g = graphics.Graphic(kind, spec, at, i)
+        g = graphics.Graphic(kind, spec, at, i, base=ln.number)
         said = [(graphics.core(w.text), w.start) for w, li in zip(words, word_lines) if i <= li <= last]
         graphics.schedule(g, starts[i], ends[last], said)
         gs.append(g)
@@ -308,8 +315,10 @@ class Talk:
         return self.layout.draw(tt, ff, cam_at, fill)
 
 
-def render(edit_path: Path, out: Path, model: str = "large-v3-turbo", preview: bool = False) -> Path:
+def render(edit_path: Path, out: Path, model: str = "large-v3-turbo", preview: bool = False,
+           changes_path: Path | None = None) -> Path:
     e = editmod.load(edit_path)
+    ch = changes.load(changes_path) if changes_path else None
     st = e.style
     work = workdir(edit_path)
     fproxy, fwav, tr = prepare(e.face, work, model, e.language)
@@ -320,13 +329,29 @@ def render(edit_path: Path, out: Path, model: str = "large-v3-turbo", preview: b
     durations.update({name: media.duration(a["file"]) for name, a in e.angles.items() if a.get("clip")})
 
     pieces = cut(e, fwav, words_all, offset, durations)
+    made_on = changes.edit_id(edit_path, pieces, FPS)
+    av = resolve_av_offset(e, pieces, work)   # the picture is taken that much earlier than the sound
+    old_lines = e.lines
+    if ch:
+        if ch.id != made_on:
+            raise SystemExit(f"{changes_path.name} was made on another version of {edit_path.name}: the file or its cuts "
+                             "are different now. Render it again without --changes and make the changes on that video")
+        if ch.graphics and e.layout == "split":
+            raise SystemExit("layout: split has no graphics")
+        for i, ln in enumerate(e.lines):      # what is cut away must not change the zoom of what stays
+            if ln.zoom == "auto" and ln.view in ("", "split") and sproxy and e.layout != "talk":
+                ps = [p for p in pieces if p.line == i]
+                ln.zoom = screen.auto_zoom(sproxy, ps[0].screen_in, ps[-1].screen_in + (ps[-1].b - ps[-1].a),
+                                           top_crop=float(st.get("top_crop", 0.0)))
+        e.lines, pieces = changes.cut(e, pieces, ch, FPS)
+        e.hook = ch.hook
+        print(f"· with {changes_path.name}")
     total = pieces[-1].t1
     print(f"· {e.layout} layout: {len(e.lines)} lines -> {len(pieces)} pieces, {total:.1f} s")
-    words, word_lines = caption_words(e, pieces, words_all)
+    words, word_lines = caption_words(e, pieces, words_all, ch.words if ch else None)
     pages = captions.paginate(words, int(st["caption_words"]), int(st["caption_chars"]))
     (work / "words.json").write_text(json.dumps([{"t": w.text, "s": round(w.start, 2), "e": round(w.end, 2)}
                                                   for w in words], ensure_ascii=False))
-    av = resolve_av_offset(e, pieces, work)   # the picture is taken that much earlier than the sound
 
     accent = tuple(int(st["accent"].lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
     cam_track = face.Smooth(face.track(fproxy, work / "face_track.json"))
@@ -336,8 +361,13 @@ def render(edit_path: Path, out: Path, model: str = "large-v3-turbo", preview: b
     speed = float(st.get("speed", 1.0))
     cues: list[tuple[float, str]] = []
     gs, angles = [], {}
+    def planned():
+        if not ch:
+            return plan_graphics(e, pieces, words, word_lines)
+        return (changes.plan(e, old_lines, pieces, words, ch, FPS),
+                [min(p.t0 for p in pieces if p.line == i) for i in range(len(e.lines))])
     if e.layout == "talk":
-        gs, starts = plan_graphics(e, pieces, words, word_lines)
+        gs, starts = planned()
         layout = talk.Talk(gs, starts, [ln.cut for ln in e.lines], st, look, accent, tr.get("language") or "en")
         cues = [c for g in gs for c in graphics.cues(g)] + [(t, "whoosh") for t in layout.moves()]
         frame_layout = Talk(layout)
@@ -347,7 +377,7 @@ def render(edit_path: Path, out: Path, model: str = "large-v3-turbo", preview: b
         print(f"  {len(gs)} graphics")
     elif e.layout == "multicam":
         angles = {name: multicam.Angle(name, spec, work, fwav) for name, spec in e.angles.items()}
-        gs, starts = plan_graphics(e, pieces, words, word_lines)
+        gs, starts = planned()
         tk = talk.Talk(gs, starts, [ln.cut for ln in e.lines], st, look, accent, tr.get("language") or "en")
         cues = [c for g in gs for c in graphics.cues(g)] + [(t, "whoosh") for t in tk.moves()]
         sp = Split(e, sproxy, pieces, look) if sproxy else None
@@ -435,7 +465,8 @@ def render(edit_path: Path, out: Path, model: str = "large-v3-turbo", preview: b
         enc.wait()
     out.with_suffix(".timeline.json").write_text(json.dumps(timeline.build(
         e, pieces, pages, gs, cues, voice, out, speed=speed, av=av, fps=FPS, size=(W, H), angles=angles,
-        preview=preview), ensure_ascii=False))
+        preview=preview, edit={"file": edit_path.name, "id": made_on, "words": [
+            {"take": k, "text": v} for k, v in (ch.words if ch else {}).items()]}), ensure_ascii=False))
     total /= speed
     sheet(out, out.with_suffix(".sheet.jpg"))
     print(f"✓ {out}  ({total:.1f} s, {len(words)} words, {audio.loudness(out):.1f} LUFS)")

@@ -99,8 +99,8 @@ def cmd_draft(a: argparse.Namespace) -> None:
 
 def cmd_render(a: argparse.Namespace) -> None:
     p = Path(a.edit)
-    out = Path(a.out) if a.out else p.with_suffix(".mp4")
-    render.render(p, out, a.model, a.preview)
+    out = Path(a.out) if a.out else p.with_suffix(".changed.mp4" if a.changes else ".mp4")
+    render.render(p, out, a.model, a.preview, Path(a.changes) if a.changes else None)
 
 
 def cmd_frames(a: argparse.Namespace) -> None:
@@ -128,6 +128,7 @@ def main() -> None:
     s = sub.add_parser("draft"); s.add_argument("files", nargs="+", metavar="[SCREEN] FACE")
     s.add_argument("-o", "--out", default="edit.yaml"); s.set_defaults(fn=cmd_draft)
     s = sub.add_parser("render"); s.add_argument("edit"); s.add_argument("-o", "--out")
+    s.add_argument("--changes", help="changes made by hand on the finished video (-> edit.changed.mp4)")
     s.add_argument("--preview", action="store_true"); s.set_defaults(fn=cmd_render)
     s = sub.add_parser("frames"); s.add_argument("screen"); s.add_argument("--every", type=float, default=2.0)
     s.add_argument("-o", "--out"); s.set_defaults(fn=cmd_frames)
