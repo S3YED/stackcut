@@ -87,6 +87,14 @@ stackcut draft screen.mp4 face.mov -o edit.yaml   # transcribe, sync, write a fi
 stackcut render edit.yaml                          # -> edit.mp4 + edit.sheet.jpg + edit.timeline.json
 ```
 
+Somebody changed the finished video by hand, in an editor that reads `edit.timeline.json`? Their changes come as one small file, and `edit.yaml` stays as it is:
+
+```bash
+stackcut render edit.yaml --changes edit.changes.json   # -> edit.changed.mp4, with its own timeline
+```
+
+What is in such a file: the top of [stackcut/changes.py](stackcut/changes.py). A cut made by hand stays on its frame.
+
 `draft` keeps every sentence once (when you said a line twice, the last take wins), syncs the two recordings by their audio, and zooms automatically to where things move on screen. Good enough to post. Better after one pass by you or your AI.
 
 ## Let your AI edit it

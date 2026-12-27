@@ -49,6 +49,7 @@ class Graphic:
     t1: float = 0.0                              # gone
     beats: list[float] = field(default_factory=list)   # list items and chat bubbles land at these times
     state: dict = field(default_factory=dict)
+    base: int | None = None                      # the line of edit.yaml it comes from
 
 
 def parse(raw: dict, root: Path, where: str) -> tuple[str, dict, str]:
@@ -128,14 +129,14 @@ def _spoken(word: str | None, words: list[tuple[str, float]], after: float = -1.
     return next((s for w, s in words if s > after and want and w.startswith(want)), None)
 
 
-def schedule(g: Graphic, t0: float, t1: float, words: list[tuple[str, float]]) -> None:
+def schedule(g: Graphic, t0: float, t1: float, words: list[tuple[str, float]], start: float | None = None) -> None:
     """Set when the graphic lands, its beats and when it is gone. `words` are (core, output start)
-    of the lines it covers; t0-t1 is their span on the output timeline."""
+    of the lines it covers; t0-t1 is their span on the output timeline. `start`: it lands then, whatever is said."""
     land = _spoken(g.spec.get("word"), words)
     g.t0 = (land - 0.06) if land is not None else t0 + 0.1
     if g.at == "top":               # the face makes room first
         g.t0 = max(g.t0, t0 + 0.24)
-    g.t0 = min(g.t0, max(t0, t1 - 0.8))
+    g.t0 = min(g.t0, max(t0, t1 - 0.8)) if start is None else start
     g.t1 = t1
     if g.kind in ("list", "chat"):
         items = g.spec[g.kind]

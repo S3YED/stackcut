@@ -94,6 +94,7 @@ stackcut render edit.yaml             # final
 Then check:
 - **`edit.sheet.jpg`** (a frame every 0.5 s): framing, zooms, nothing private, a strong first frame, a clean last frame.
 - **`edit.timeline.json`**: every cut, graphic, caption, sound and blur in seconds of the finished file, for a viewer. A report: change `edit.yaml`, not this.
+- **`edit.changes.json`**: what a person changed by hand on that timeline. Render it with `stackcut render edit.yaml --changes edit.changes.json`; it leaves `edit.yaml` alone and writes `edit.changed.mp4`. It belongs to one version of the edit: after a change in `edit.yaml` it is refused, so ask before you change an edit that has one.
 - **`.edit.stackcut/words.json`** (the captions):
   - Is the first word of every line there?
   - Are there doubled words?

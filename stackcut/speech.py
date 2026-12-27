@@ -17,6 +17,7 @@ class Word:
     text: str
     start: float
     end: float
+    take: float = -1.0    # the second of the face take it is said at
 
 
 def load_wav(path: Path) -> np.ndarray:

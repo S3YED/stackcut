@@ -3,7 +3,9 @@
 edit.yaml says which sentences play; the final times are only known after the pauses are cut, the
 cuts are moved onto word edges and the speed is applied. So the render writes down what it did, next
 to the video (`out.timeline.json`), for a viewer or an editor to draw. It is a report: changing it
-changes nothing. File names only, never a path."""
+changes nothing. What an editor sends back is a changes file (changes.py); `cut`, `from` and `to` of a
+cut, `base` and `content` of a graphic and `take` of a word are there to write one. File names only,
+never a path."""
 from __future__ import annotations
 
 import math
@@ -12,7 +14,8 @@ from pathlib import Path
 
 import numpy as np
 
-from . import captions
+from . import captions, graphics as graphicsmod
+from .changes import CONTENT
 
 VERSION = 1
 STEP = 0.1        # seconds per voice level
@@ -32,6 +35,18 @@ def _label(kind: str, spec: dict) -> str:
     if kind == "bars":
         return ", ".join(f"{x:g}" for x in v)
     return str(spec.get("caption") or spec.get("label") or Path(str(v)).name)
+
+
+def _content(kind: str, spec: dict) -> dict | None:
+    """The words of a graphic an editor can change. A logo file keeps its picture; only its label is words."""
+    if kind not in CONTENT:
+        return None
+    if kind == "icon":
+        emoji = {"icon": spec["icon"]} if graphicsmod.EMOJI.fullmatch(str(spec["icon"])) else {}
+        return {**emoji, "label": str(spec.get("label") or "")}
+    if kind == "count":
+        return {"count": spec["count"], "label": str(spec.get("label") or "")}
+    return {kind: spec[kind]}
 
 
 def levels(wav: Path, total: float) -> list[int]:
@@ -73,7 +88,8 @@ def _hidden(e, pieces) -> list[tuple[float, float, str]]:
 
 
 def build(e, pieces, pages, graphics, cues, voice: Path, out: Path, *, speed: float, av: float, fps: int,
-          size: tuple[int, int], angles: dict | None = None, preview: bool = False) -> dict:
+          size: tuple[int, int], angles: dict | None = None, preview: bool = False,
+          edit: dict | None = None) -> dict:
     """Every layer in seconds of the finished file. Whatever is in the picture starts and ends on the frame
     where the picture changes: the drawn frame lands on the nearest frame after the speed-up, as in
     ffmpeg's fps filter. The sound cues keep their own time."""
@@ -89,17 +105,19 @@ def build(e, pieces, pages, graphics, cues, voice: Path, out: Path, *, speed: fl
         name = "screen" if view == "split" else view.split(":", 1)[-1] if view != "face" else None
         ang = (angles or {}).get(name)
         at = None if name is None else p.screen_in if ang is None or ang.clip else p.a - ang.offsets.at(p.a)
-        cuts.append({"line": p.line + 1, "start": s(p.t0), "end": s(p.t1), "view": view, "source": name,
+        cuts.append({"line": ln.number, "cut": p.nr, "from": p.skip, "to": p.skip + round((p.b - p.a) * fps), "start": s(p.t0), "end": s(p.t1), "view": view, "source": name,
                      "take": round(p.a - av, 3), "at": None if at is None else round(at, 3), "zoom": ln.face_zoom})
     return {
         "format": "stackcut-timeline", "version": VERSION,
         "video": {"file": out.name, "duration": s(total), "fps": fps, "width": size[0], "height": size[1],
                   "preview": preview},
-        "layout": e.layout, "speed": speed, "hook": e.hook, "cuts": cuts,
-        "graphics": [{"line": g.line + 1, "kind": g.kind, "text": _label(g.kind, g.spec), "place": g.at,
+        "edit": edit, "layout": e.layout, "speed": speed, "hook": e.hook, "cuts": cuts,
+        "graphics": [{"line": e.lines[g.line].number, "base": g.base, "kind": g.kind, "content": _content(g.kind, g.spec), "text": _label(g.kind, g.spec), "place": g.at,
                       "start": s(g.t0), "end": s(g.t1)} for g in graphics],
         "captions": [{"start": s(p.start), "end": s(min(p.end, total)),
-                      "text": " ".join(captions.display(w.text) for w in p.words)} for p in pages if p.start < total],
+                      "text": " ".join(captions.display(w.text) for w in p.words),
+                      "words": [{"take": w.take, "start": s(w.start), "text": captions.display(w.text)} for w in p.words]}
+                     for p in pages if p.start < total],
         "voice": {"step": STEP, "levels": levels(voice, total / speed)},
         "music": {"file": e.music.name, "lufs": float(e.style["music_lufs"]),
                   "duck_db": float(e.style["music_duck_db"])} if e.music else None,
