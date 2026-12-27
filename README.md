@@ -84,7 +84,7 @@ Then, with your two recordings:
 
 ```bash
 stackcut draft screen.mp4 face.mov -o edit.yaml   # transcribe, sync, write a first edit
-stackcut render edit.yaml                          # -> edit.mp4 + edit.sheet.jpg
+stackcut render edit.yaml                          # -> edit.mp4 + edit.sheet.jpg + edit.timeline.json
 ```
 
 `draft` keeps every sentence once (when you said a line twice, the last take wins), syncs the two recordings by their audio, and zooms automatically to where things move on screen. Good enough to post. Better after one pass by you or your AI.
