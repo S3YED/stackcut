@@ -1,0 +1,116 @@
+name: Stackcut offline smoke
+on:
+  workflow_dispatch:
+    inputs:
+      pull_request:
+        description: Owner PR number (0 for main)
+        type: number
+        default: 0
+        required: true
+      reviewed_sha:
+        description: Full reviewed commit SHA (required for PRs)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: stackcut-offline-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    if: >-
+      github.repository == 'S3YED/stackcut' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == 'S3YED' && github.triggering_actor == 'S3YED' &&
+      vars.STACKCUT_CI_ENABLED == 'true'
+    runs-on: [self-hosted, Linux, X64, stackcut-ci]
+    timeout-minutes: 10
+    steps:
+      - name: Resolve the reviewed source
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pull_request }}
+          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha=$GITHUB_SHA
+          if [[ "$PR" != 0 ]]; then
+            [[ "$PR" =~ ^[1-9][0-9]*$ ]] || exit 1
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '
+              select(.state == "open" and .user.login == "S3YED"
+                and .head.repo.full_name == "S3YED/stackcut") | .head.sha')
+            [[ "$sha" == "$REVIEWED_SHA" ]] || exit 1
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Testing $sha"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+          persist-credentials: false
+
+      - name: Install only the dependencies needed for edit planning
+        shell: bash
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/stackcut-venv"
+          "$RUNNER_TEMP/stackcut-venv/bin/python" -I -m pip --isolated install --only-binary=:all: \
+            numpy==2.6.0 pillow==12.3.0 pyyaml==6.0.5
+
+      - name: Check edit parsing, captions and supported timeline formats
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/stackcut-venv/bin:$PATH"
+          python -m compileall -q stackcut
+          python - <<'PY'
+          import json
+          import wave
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from types import SimpleNamespace
+          from unittest import TestCase
+          from stackcut import captions, edit
+          from stackcut.speech import Word
+
+          check = TestCase()
+          with TemporaryDirectory() as tmp:
+              root = Path(tmp)
+              (root / "face.mp4").touch()
+              path = root / "edit.yaml"
+              path.write_text("face: face.mp4\nlines:\n  - {from: 5, to: 6}\n")
+              plan = edit.load(path)
+              line, = plan.lines
+              check.assertEqual((plan.layout, line.start, line.end), ("talk", 5, 6))
+              pages = captions.paginate([Word("One.", 0, 0.3), Word("Two.", 0.4, 0.7)])
+              check.assertEqual([(p.start, p.end) for p in pages], [(0, 0.4), (0.4, 1)])
+
+              if Path("stackcut/timeline.py").is_file():
+                  from stackcut import timeline
+
+                  voice = root / "voice.wav"
+                  with wave.open(str(voice), "wb") as wav:
+                      wav.setparams((1, 2, 16000, 0, "NONE", ""))
+                      wav.writeframes(bytes(32000))
+                  cut = SimpleNamespace(line=0, a=5, b=6, t0=0, t1=1, nr=1, skip=0)
+                  report = timeline.build(plan, [cut], pages, [], [], voice, root / "out.mp4",
+                                          speed=1, av=0, fps=30, size=(1080, 1920))
+                  check.assertEqual(report["voice"]["levels"], [0] * 10)
+                  check.assertEqual(report["video"]["file"], "out.mp4")
+                  check.assertEqual([p["text"] for p in report["captions"]], ["One", "Two"])
+
+                  if Path("stackcut/changes.py").is_file():
+                      from stackcut import changes
+
+                      data = dict(format="stackcut-changes", version=1, cuts=report["cuts"],
+                                  edit={"id": changes.edit_id(path, [cut], 30)}, hook="", words=[], graphics=[])
+                      patch = root / "changes.json"
+                      patch.write_text(json.dumps(data))
+                      check.assertEqual(changes.load(patch).cuts, [(1, 0, 30)])
+          PY
